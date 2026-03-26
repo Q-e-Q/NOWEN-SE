@@ -1,0 +1,1206 @@
+// API 基础地址 - 前端与后端同源，通过 nginx 反向代理转发 /api/ 请求
+const API_BASE = ''
+
+import type { Bookmark, Category } from '../types/bookmark'
+import { ApiError, NetworkError, getHttpErrorMessage } from './error-handling'
+
+// ========== API 类型定义 ==========
+
+// 创建书签请求参数
+export interface CreateBookmarkParams {
+  url: string
+  internalUrl?: string
+  title: string
+  description?: string
+  favicon?: string
+  ogImage?: string
+  icon?: string
+  iconUrl?: string
+  category?: string
+  tags?: string[]
+  isReadLater?: boolean
+}
+
+// 更新书签请求参数
+export interface UpdateBookmarkParams {
+  url?: string
+  internalUrl?: string
+  title?: string
+  description?: string
+  favicon?: string
+  ogImage?: string
+  icon?: string
+  iconUrl?: string
+  category?: string
+  tags?: string[]
+  isPinned?: boolean
+  isReadLater?: boolean
+  isRead?: boolean
+  orderIndex?: number
+}
+
+// 创建分类请求参数
+export interface CreateCategoryParams {
+  name: string
+  icon?: string
+  color: string
+}
+
+// 更新分类请求参数
+export interface UpdateCategoryParams {
+  name?: string
+  icon?: string
+  color?: string
+  orderIndex?: number
+}
+
+// 元数据响应
+export interface MetadataResponse {
+  title?: string
+  description?: string
+  favicon?: string
+  ogImage?: string
+  error?: string
+}
+
+// 登录响应
+export interface LoginResponse {
+  success: boolean
+  token: string
+  user: { id: string; username: string }
+  requirePasswordChange?: boolean
+}
+
+// 通用成功响应
+export interface SuccessResponse {
+  success: boolean
+  message?: string
+}
+
+// 验证响应
+export interface VerifyResponse {
+  valid: boolean
+  user: { id: string; username: string }
+}
+
+// 重排序项
+export interface ReorderItem {
+  id: string
+  orderIndex: number
+}
+
+// ========== 请求工具函数 ==========
+
+interface RequestOptions extends RequestInit {
+  requireAuth?: boolean
+  timeout?: number
+}
+
+// 获取存储的 Token
+function getToken(): string | null {
+  return localStorage.getItem('admin_token')
+}
+
+// 带认证的 fetch 包装器（供 SWR fetcher 使用）
+export function authFetch(url: string, options?: RequestInit): Promise<Response> {
+  const token = getToken()
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options?.headers as Record<string, string>),
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+  return fetch(url, { ...options, headers })
+}
+
+// 统一请求处理
+async function request<T>(
+  endpoint: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const { requireAuth = false, timeout = 30000, ...fetchOptions } = options
+  
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(fetchOptions.headers as Record<string, string>),
+  }
+  
+  // 需要认证时添加 Token
+  if (requireAuth) {
+    const token = getToken()
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+  }
+
+  // 创建 AbortController 用于超时控制
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), timeout)
+
+  try {
+    const res = await fetch(`${API_BASE}${endpoint}`, {
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    })
+
+    clearTimeout(timeoutId)
+    
+    // 处理无内容响应
+    if (res.status === 204) {
+      return undefined as T
+    }
+    
+    // 尝试解析 JSON
+    let data: Record<string, unknown> | undefined
+    try {
+      data = await res.json()
+    } catch {
+      // 如果无法解析 JSON，继续处理
+    }
+    
+    if (!res.ok) {
+      // 401 未授权 - 仅在需要认证的请求中清除登录状态
+      // 公开接口的 401 不应影响已有的登录态
+      if (res.status === 401 && requireAuth) {
+        localStorage.removeItem('admin_authenticated')
+        localStorage.removeItem('admin_login_time')
+        localStorage.removeItem('admin_token')
+        localStorage.removeItem('admin_username')
+        localStorage.removeItem('admin_require_password_change')
+      }
+      
+      // 构建 ApiError
+      const message = (data?.error as string) || (data?.message as string) || getHttpErrorMessage(res.status)
+      const details = data?.details as Array<{ field: string; message: string }> | undefined
+      throw new ApiError(message, res.status, details)
+    }
+    
+    // 🔑 认证请求成功 → 刷新前端登录时间（与后端续期机制同步）
+    if (requireAuth && localStorage.getItem('admin_token')) {
+      localStorage.setItem('admin_login_time', Date.now().toString())
+    }
+    
+    return data as T
+  } catch (error) {
+    clearTimeout(timeoutId)
+    
+    // 处理 AbortError（超时）
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new ApiError('请求超时，请稍后重试', 408)
+    }
+    
+    // 处理网络错误
+    if (error instanceof TypeError && error.message.includes('fetch')) {
+      throw new NetworkError('网络连接失败，请检查网络设置')
+    }
+    
+    // 重新抛出 ApiError
+    if (error instanceof ApiError) {
+      throw error
+    }
+    
+    // 其他错误
+    throw new NetworkError('请求失败，请稍后重试')
+  }
+}
+
+// ========== 书签 API ==========
+
+export async function fetchBookmarks(): Promise<Bookmark[]> {
+  return request<Bookmark[]>('/api/bookmarks', { requireAuth: true })
+}
+
+// 分页查询参数
+export interface PaginationParams {
+  page?: number
+  pageSize?: number
+  search?: string
+  category?: string
+  tag?: string
+  isPinned?: boolean
+  isReadLater?: boolean
+  sortBy?: 'createdAt' | 'updatedAt' | 'title' | 'orderIndex'
+  sortOrder?: 'asc' | 'desc'
+}
+
+// 分页响应
+export interface PaginatedResponse<T> {
+  items: T[]
+  pagination: {
+    page: number
+    pageSize: number
+    total: number
+    totalPages: number
+    hasMore: boolean
+  }
+}
+
+// 分页获取书签
+export async function fetchBookmarksPaginated(params: PaginationParams = {}): Promise<PaginatedResponse<Bookmark>> {
+  const searchParams = new URLSearchParams()
+  
+  if (params.page) searchParams.set('page', params.page.toString())
+  if (params.pageSize) searchParams.set('pageSize', params.pageSize.toString())
+  if (params.search) searchParams.set('search', params.search)
+  if (params.category) searchParams.set('category', params.category)
+  if (params.tag) searchParams.set('tag', params.tag)
+  if (typeof params.isPinned === 'boolean') searchParams.set('isPinned', params.isPinned.toString())
+  if (typeof params.isReadLater === 'boolean') searchParams.set('isReadLater', params.isReadLater.toString())
+  if (params.sortBy) searchParams.set('sortBy', params.sortBy)
+  if (params.sortOrder) searchParams.set('sortOrder', params.sortOrder)
+  
+  const queryString = searchParams.toString()
+  const endpoint = `/api/bookmarks/paginated${queryString ? `?${queryString}` : ''}`
+  
+  return request<PaginatedResponse<Bookmark>>(endpoint, { requireAuth: true })
+}
+
+export async function createBookmark(data: CreateBookmarkParams): Promise<Bookmark> {
+  return request<Bookmark>('/api/bookmarks', {
+    method: 'POST',
+    body: JSON.stringify(data),
+    requireAuth: true,
+  })
+}
+
+export async function updateBookmark(id: string, data: UpdateBookmarkParams): Promise<Bookmark> {
+  return request<Bookmark>(`/api/bookmarks/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+    requireAuth: true,
+  })
+}
+
+export async function deleteBookmark(id: string): Promise<void> {
+  return request<void>(`/api/bookmarks/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  })
+}
+
+export async function reorderBookmarks(items: ReorderItem[]): Promise<SuccessResponse> {
+  return request<SuccessResponse>('/api/bookmarks/reorder', {
+    method: 'PATCH',
+    body: JSON.stringify({ items }),
+    requireAuth: true,
+  })
+}
+
+// 获取所有已使用的标签
+export async function fetchTags(): Promise<string[]> {
+  return request<string[]>('/api/bookmarks/tags', { requireAuth: true })
+}
+
+// 标签统计信息
+export interface TagStat {
+  name: string
+  count: number
+}
+
+// 获取标签列表（带使用计数）
+export async function fetchTagStats(): Promise<TagStat[]> {
+  return request<TagStat[]>('/api/bookmarks/tags/stats', { requireAuth: true })
+}
+
+// 重命名/合并标签
+export async function renameTag(oldName: string, newName: string): Promise<{ success: boolean; updatedCount: number }> {
+  return request('/api/bookmarks/tags/rename', {
+    method: 'PATCH',
+    body: JSON.stringify({ oldName, newName }),
+    requireAuth: true,
+  })
+}
+
+// 删除标签
+export async function deleteTag(name: string): Promise<{ success: boolean; updatedCount: number }> {
+  return request(`/api/bookmarks/tags/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  })
+}
+
+// ========== 分类 API ==========
+
+export async function fetchCategories(): Promise<Category[]> {
+  return request<Category[]>('/api/categories', { requireAuth: true })
+}
+
+export async function createCategory(data: CreateCategoryParams): Promise<Category> {
+  return request<Category>('/api/categories', {
+    method: 'POST',
+    body: JSON.stringify(data),
+    requireAuth: true,
+  })
+}
+
+export async function updateCategory(id: string, data: UpdateCategoryParams): Promise<Category> {
+  return request<Category>(`/api/categories/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+    requireAuth: true,
+  })
+}
+
+export async function deleteCategory(id: string): Promise<void> {
+  return request<void>(`/api/categories/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  })
+}
+
+export async function reorderCategories(items: ReorderItem[]): Promise<SuccessResponse> {
+  return request<SuccessResponse>('/api/categories/reorder', {
+    method: 'PATCH',
+    body: JSON.stringify({ items }),
+    requireAuth: true,
+  })
+}
+
+// ========== 元数据 API ==========
+
+export async function fetchMetadata(url: string, lang?: string): Promise<MetadataResponse> {
+  return request<MetadataResponse>('/api/metadata', {
+    method: 'POST',
+    body: JSON.stringify({ url, lang }),
+  })
+}
+
+// 兼容旧导入名称
+export const metadataApi = {
+  parse: fetchMetadata,
+} as const
+
+// ========== 演示模式判断 ==========
+
+/** 判断当前是否为演示模式（通过 118.145.185.221 访问） */
+export function isDemoMode(): boolean {
+  return window.location.hostname === '118.145.185.221'
+}
+
+// ========== 管理员 API ==========
+
+export async function adminLogin(username: string, password: string): Promise<LoginResponse> {
+  const data = await request<LoginResponse>('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  })
+  
+  // 保存登录状态
+  if (data.success && data.token) {
+    localStorage.setItem('admin_authenticated', 'true')
+    localStorage.setItem('admin_login_time', Date.now().toString())
+    localStorage.setItem('admin_token', data.token)
+    localStorage.setItem('admin_username', data.user.username)
+    // 保存是否需要修改密码的状态（演示模式下跳过强制改密）
+    if (data.requirePasswordChange && !isDemoMode()) {
+      localStorage.setItem('admin_require_password_change', 'true')
+    } else {
+      localStorage.removeItem('admin_require_password_change')
+    }
+  }
+  
+  return data
+}
+
+export async function adminChangePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<SuccessResponse> {
+  return request<SuccessResponse>('/api/admin/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+    requireAuth: true,
+  })
+}
+
+export async function adminChangeUsername(
+  newUsername: string,
+  password: string
+): Promise<SuccessResponse & { username?: string }> {
+  const data = await request<SuccessResponse & { username?: string }>('/api/admin/change-username', {
+    method: 'POST',
+    body: JSON.stringify({ newUsername, password }),
+    requireAuth: true,
+  })
+  
+  // 更新 localStorage 中的用户名
+  if (data.success && data.username) {
+    localStorage.setItem('admin_username', data.username)
+  }
+  
+  return data
+}
+
+// 验证 Token 有效性
+export async function adminVerify(): Promise<VerifyResponse> {
+  return request<VerifyResponse>('/api/admin/verify', {
+    requireAuth: true,
+  })
+}
+
+// 退出登录
+export async function adminLogout(): Promise<void> {
+  try {
+    await request<SuccessResponse>('/api/admin/logout', {
+      method: 'POST',
+      requireAuth: true,
+    })
+  } finally {
+    clearAuthStatus()
+  }
+}
+
+// 认证状态响应类型
+export interface AuthStatus {
+  isValid: boolean
+  username: string | null
+  requirePasswordChange?: boolean
+}
+
+// 验证登录状态
+export function checkAuthStatus(): AuthStatus {
+  const authenticated = localStorage.getItem('admin_authenticated')
+  const loginTime = localStorage.getItem('admin_login_time')
+  const username = localStorage.getItem('admin_username')
+  const token = localStorage.getItem('admin_token')
+  const requirePasswordChange = localStorage.getItem('admin_require_password_change') === 'true'
+  
+  if (authenticated === 'true' && loginTime && token) {
+    // 前端宽松校验：7天内有效（实际以后端 Token 过期为准）
+    // 后端会在使用时自动续期，所以只要用户活跃，基本不会过期
+    const TOKEN_MAX_AGE = 7 * 24 * 60 * 60 * 1000 // 7天
+    const isValid = Date.now() - parseInt(loginTime) < TOKEN_MAX_AGE
+    if (isValid) {
+      return { isValid: true, username, requirePasswordChange }
+    }
+  }
+  
+  // 已过期，清除登录状态
+  clearAuthStatus()
+  return { isValid: false, username: null }
+}
+
+// 清除登录状态
+export function clearAuthStatus(): void {
+  localStorage.removeItem('admin_authenticated')
+  localStorage.removeItem('admin_login_time')
+  localStorage.removeItem('admin_token')
+  localStorage.removeItem('admin_username')
+  localStorage.removeItem('admin_require_password_change')
+}
+
+// 清除密码变更标志
+export function clearPasswordChangeFlag(): void {
+  localStorage.removeItem('admin_require_password_change')
+}
+
+// ========== 站点设置 API ==========
+
+// 仪表显示配置
+export interface WidgetVisibility {
+  systemMonitor?: boolean      // 系统监控仪表
+  hardwareIdentity?: boolean   // 硬件信息卡片
+  vitalSigns?: boolean         // 生命体征卡片
+  networkTelemetry?: boolean   // 网络遥测卡片
+  processMatrix?: boolean      // 进程矩阵卡片
+  dockMiniMonitor?: boolean    // Dock 迷你监控
+  mobileTicker?: boolean       // 移动端状态栏
+}
+
+// 菜单项可见性配置
+export interface MenuVisibility {
+  languageToggle?: boolean  // 多语言切换开关
+  themeToggle?: boolean     // 日间/夜间模式切换开关
+}
+
+// 壁纸设置
+export interface WallpaperSettings {
+  enabled?: boolean         // 是否启用壁纸
+  source?: 'upload' | 'url' | 'unsplash' | 'picsum' | 'pexels'  // 壁纸来源
+  imageData?: string        // 上传的图片 data URL
+  imageUrl?: string         // 外部图片 URL
+  blur?: number             // 模糊度 0-20
+  overlay?: number          // 遮罩透明度 0-100
+  positionX?: number        // 背景定位 X 0-100（百分比），50=居中
+  positionY?: number        // 背景定位 Y 0-100（百分比），50=居中
+  position?: string         // 旧版兼容：字符串定位值
+}
+
+export interface SiteSettings {
+  siteTitle?: string
+  siteFavicon?: string
+  enableBeamAnimation?: boolean
+  enableLiteMode?: boolean // 精简模式开关 - 禅 (Zen)
+  enableWeather?: boolean  // 天气显示开关
+  enableLunar?: boolean    // 农历显示开关
+  enableQuotes?: boolean    // 首页格言轮播开关
+  weatherCity?: string     // 手动设置的天气城市名
+  footerText?: string      // 底部备案信息
+  categoryCollapseThreshold?: number  // 分类书签折叠阈值（0=不折叠）
+  categoryInitialShowCount?: number   // 折叠时默认显示数量
+  widgetVisibility?: WidgetVisibility
+  menuVisibility?: MenuVisibility  // 菜单项可见性配置
+  wallpaper?: WallpaperSettings    // 壁纸设置
+  cardViewMode?: 'compact' | 'standard' | 'comfortable'  // 书签卡片视图模式
+  widgetSizeMode?: 'S' | 'M' | 'L'  // 监控 Widget 尺寸预设（S=迷你摘要, M=用户自控, L=全展开）
+  dockPosition?: 'left' | 'right'  // PC端Dock位置
+}
+
+// 转换设置值类型（后端存储为字符串）
+function parseSettings(raw: Record<string, string>): SiteSettings {
+  // 解析 widgetVisibility JSON
+  let widgetVisibility: WidgetVisibility = {
+    systemMonitor: false,
+    hardwareIdentity: false,
+    vitalSigns: false,
+    networkTelemetry: false,
+    processMatrix: false,
+    dockMiniMonitor: false,
+    mobileTicker: false,
+  }
+  
+  if (raw.widgetVisibility) {
+    try {
+      const parsed = JSON.parse(raw.widgetVisibility)
+      widgetVisibility = { ...widgetVisibility, ...parsed }
+    } catch (e) {
+      // 忽略解析错误，使用默认值
+    }
+  }
+
+  // 解析 menuVisibility JSON
+  let menuVisibility: MenuVisibility = {
+    languageToggle: true,
+    themeToggle: true,
+  }
+  
+  if (raw.menuVisibility) {
+    try {
+      const parsed = JSON.parse(raw.menuVisibility)
+      menuVisibility = { ...menuVisibility, ...parsed }
+    } catch (e) {
+      // 忽略解析错误，使用默认值
+    }
+  }
+
+  // 解析 wallpaper JSON
+  let wallpaper: WallpaperSettings = {
+    enabled: false,
+    source: 'upload',
+    imageData: '',
+    imageUrl: '',
+    blur: 0,
+    overlay: 30,
+    positionX: 50,
+    positionY: 50,
+  }
+  
+  if (raw.wallpaper) {
+    try {
+      const parsed = JSON.parse(raw.wallpaper)
+      // 兼容旧版 position 字符串 → 转换为 positionX/positionY
+      if (parsed.position && typeof parsed.position === 'string' && parsed.positionX === undefined) {
+        const posMap: Record<string, [number, number]> = {
+          'top left': [0, 0], 'top': [50, 0], 'top right': [100, 0],
+          'left': [0, 50], 'center': [50, 50], 'right': [100, 50],
+          'bottom left': [0, 100], 'bottom': [50, 100], 'bottom right': [100, 100],
+        }
+        const mapped = posMap[parsed.position]
+        if (mapped) {
+          parsed.positionX = mapped[0]
+          parsed.positionY = mapped[1]
+        }
+        delete parsed.position
+      }
+      wallpaper = { ...wallpaper, ...parsed }
+    } catch (e) {
+      // 忽略解析错误，使用默认值
+    }
+  }
+
+  return {
+    siteTitle: raw.siteTitle,
+    siteFavicon: raw.siteFavicon,
+    // 默认开启光束，默认关闭精简模式
+    enableBeamAnimation: raw.enableBeamAnimation === undefined ? true : raw.enableBeamAnimation === 'true' || raw.enableBeamAnimation === '1',
+    enableLiteMode: raw.enableLiteMode === 'true' || raw.enableLiteMode === '1',
+    // 默认开启天气和农历
+    enableWeather: raw.enableWeather === undefined ? true : raw.enableWeather === 'true' || raw.enableWeather === '1',
+    enableLunar: raw.enableLunar === undefined ? true : raw.enableLunar === 'true' || raw.enableLunar === '1',
+    enableQuotes: raw.enableQuotes === undefined ? true : raw.enableQuotes === 'true' || raw.enableQuotes === '1',
+    // AI 自动触发：默认开启（保持向后兼容，原有行为不变）
+    weatherCity: raw.weatherCity || '',
+    footerText: raw.footerText || '',
+    // 分类折叠：默认 0（不折叠）
+    categoryCollapseThreshold: raw.categoryCollapseThreshold ? parseInt(raw.categoryCollapseThreshold, 10) : 0,
+    categoryInitialShowCount: raw.categoryInitialShowCount ? parseInt(raw.categoryInitialShowCount, 10) : 8,
+    widgetVisibility,
+    menuVisibility,
+    wallpaper,
+    cardViewMode: (raw.cardViewMode as SiteSettings['cardViewMode']) || 'standard',
+    widgetSizeMode: (raw.widgetSizeMode as SiteSettings['widgetSizeMode']) || 'M',
+    dockPosition: (raw.dockPosition as SiteSettings['dockPosition']) || 'right',
+  }
+}
+
+export async function fetchSettings(): Promise<SiteSettings> {
+  const raw = await request<Record<string, string>>('/api/settings', { requireAuth: true })
+  return parseSettings(raw)
+}
+
+export async function updateSettings(settings: SiteSettings): Promise<SiteSettings> {
+  // 转换布尔值为字符串发送
+  const payload: Record<string, string | undefined> = {
+    siteTitle: settings.siteTitle,
+    siteFavicon: settings.siteFavicon,
+    enableBeamAnimation: settings.enableBeamAnimation ? 'true' : 'false',
+    enableLiteMode: settings.enableLiteMode ? 'true' : 'false',
+    enableWeather: settings.enableWeather ? 'true' : 'false',
+    enableLunar: settings.enableLunar ? 'true' : 'false',
+    enableQuotes: settings.enableQuotes === false ? 'false' : 'true',
+    weatherCity: settings.weatherCity ?? '',
+    footerText: settings.footerText ?? '',
+    categoryCollapseThreshold: String(settings.categoryCollapseThreshold ?? 0),
+    categoryInitialShowCount: String(settings.categoryInitialShowCount ?? 8),
+    widgetVisibility: settings.widgetVisibility ? JSON.stringify(settings.widgetVisibility) : undefined,
+    menuVisibility: settings.menuVisibility ? JSON.stringify(settings.menuVisibility) : undefined,
+    wallpaper: settings.wallpaper ? JSON.stringify(settings.wallpaper) : undefined,
+    cardViewMode: settings.cardViewMode || 'standard',
+    widgetSizeMode: settings.widgetSizeMode || 'M',
+    dockPosition: settings.dockPosition || 'right',
+  }
+  const raw = await request<Record<string, string>>('/api/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+    requireAuth: true,
+  })
+  return parseSettings(raw)
+}
+
+// ========== API 导出对象 (便于统一使用) ==========
+
+export const bookmarkApi = {
+  list: fetchBookmarks,
+  listPaginated: fetchBookmarksPaginated,
+  create: createBookmark,
+  update: updateBookmark,
+  delete: deleteBookmark,
+  reorder: reorderBookmarks,
+  tags: fetchTags,
+  tagStats: fetchTagStats,
+  renameTag,
+  deleteTag,
+}
+
+export const categoryApi = {
+  list: fetchCategories,
+  create: createCategory,
+  update: updateCategory,
+  delete: deleteCategory,
+  reorder: reorderCategories,
+}
+
+export const adminApi = {
+  login: adminLogin,
+  changePassword: adminChangePassword,
+  verify: adminVerify,
+  logout: adminLogout,
+  checkStatus: checkAuthStatus,
+  clearStatus: clearAuthStatus,
+  clearPasswordChangeFlag,
+}
+
+export const settingsApi = {
+  get: fetchSettings,
+  update: updateSettings,
+}
+
+// ========== 数据导入导出 API ==========
+
+export interface ExportData {
+  version: string
+  exportedAt: string
+  data: {
+    bookmarks: Bookmark[]
+    categories: Category[]
+    settings: SiteSettings
+  }
+}
+
+export async function exportData(): Promise<ExportData> {
+  return request<ExportData>('/api/export', {
+    requireAuth: true,
+  })
+}
+
+export interface ImportResponse extends SuccessResponse {
+  enriching?: number
+}
+
+export interface EnrichStatus {
+  running: boolean
+  total: number
+  completed: number
+  failed: number
+  current: string
+}
+
+export async function importData(data: ExportData['data'], enableAiEnrich?: boolean): Promise<ImportResponse> {
+  return request<ImportResponse>('/api/import', {
+    method: 'POST',
+    body: JSON.stringify({ ...data, enableAiEnrich: enableAiEnrich || false }),
+    requireAuth: true,
+  })
+}
+
+export async function getEnrichStatus(): Promise<EnrichStatus> {
+  return request<EnrichStatus>('/api/import/enrich-status', {
+    requireAuth: true,
+  })
+}
+
+export type EnrichMode = 'icon' | 'metadata' | 'all'
+
+export async function enrichBatch(ids: string[], mode: EnrichMode = 'icon'): Promise<ImportResponse> {
+  return request<ImportResponse>('/api/import/enrich-batch', {
+    method: 'POST',
+    body: JSON.stringify({ ids, mode }),
+    requireAuth: true,
+  })
+}
+
+export async function factoryReset(): Promise<SuccessResponse> {
+  return request<SuccessResponse>('/api/factory-reset', {
+    method: 'POST',
+    requireAuth: true,
+  })
+}
+
+export const dataApi = {
+  export: exportData,
+  import: importData,
+  getEnrichStatus,
+  enrichBatch,
+  factoryReset,
+}
+
+// ========== 访问统计 API ==========
+
+export interface VisitStats {
+  totalVisits: number
+  todayVisits: number
+  weekVisits: number
+  monthVisits: number
+  totalBookmarks: number
+  visitedBookmarks: number
+}
+
+export interface TopBookmark {
+  id: string
+  url: string
+  internalUrl?: string
+  title: string
+  description?: string
+  favicon?: string
+  icon?: string
+  iconUrl?: string
+  category?: string
+  visitCount: number
+}
+
+export interface VisitTrend {
+  date: string
+  count: number
+}
+
+export interface RecentVisit {
+  id: string
+  visitedAt: string
+  ip?: string
+  userAgent?: string
+  bookmark: {
+    id: string
+    url: string
+    internalUrl?: string
+    title: string
+    favicon?: string
+    icon?: string
+    iconUrl?: string
+  }
+}
+
+export interface BookmarkVisitStats {
+  bookmarkId: string
+  visitCount: number
+  lastVisited: string | null
+  trend: number[]
+}
+
+// 获取总体统计概览
+export async function fetchVisitStats(): Promise<VisitStats> {
+  return request<VisitStats>('/api/visits/stats', { requireAuth: true })
+}
+
+// 获取热门书签排行
+export async function fetchTopBookmarks(
+  limit: number = 10,
+  period: 'day' | 'week' | 'month' | 'year' | 'all' = 'all'
+): Promise<TopBookmark[]> {
+  return request<TopBookmark[]>(`/api/visits/top?limit=${limit}&period=${period}`, { requireAuth: true })
+}
+
+// 获取访问趋势
+export async function fetchVisitTrend(days: number = 7): Promise<VisitTrend[]> {
+  return request<VisitTrend[]>(`/api/visits/trend?days=${days}`, { requireAuth: true })
+}
+
+// 获取最近访问记录
+export async function fetchRecentVisits(limit: number = 20): Promise<RecentVisit[]> {
+  return request<RecentVisit[]>(`/api/visits/recent?limit=${limit}`, { requireAuth: true })
+}
+
+// 获取单个书签的统计
+export async function fetchBookmarkStats(bookmarkId: string): Promise<BookmarkVisitStats> {
+  return request<BookmarkVisitStats>(`/api/visits/stats/${bookmarkId}`, { requireAuth: true })
+}
+
+// 记录访问（需要登录）
+export async function trackVisit(bookmarkId: string): Promise<{ success: boolean }> {
+  return request<{ success: boolean }>('/api/visits/track', {
+    method: 'POST',
+    body: JSON.stringify({ bookmarkId }),
+    requireAuth: true,
+  })
+}
+
+// 清除所有访问记录
+export async function clearVisits(): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>('/api/visits/clear', {
+    method: 'DELETE',
+    requireAuth: true,
+  })
+}
+
+export const visitsApi = {
+  stats: fetchVisitStats,
+  top: fetchTopBookmarks,
+  trend: fetchVisitTrend,
+  recent: fetchRecentVisits,
+  bookmarkStats: fetchBookmarkStats,
+  track: trackVisit,
+  clear: clearVisits,
+}
+
+// ========== 健康检查 API ==========
+
+export interface HealthCheckResult {
+  bookmarkId: string
+  url: string
+  title: string
+  favicon?: string
+  icon?: string
+  iconUrl?: string
+  category?: string
+  status: 'ok' | 'error' | 'timeout' | 'redirect'
+  statusCode?: number
+  responseTime: number
+  error?: string
+  redirectUrl?: string
+}
+
+export interface HealthCheckSummary {
+  total: number
+  ok: number
+  error: number
+  timeout: number
+  redirect: number
+  averageResponseTime: number
+}
+
+export interface HealthCheckResponse {
+  results: HealthCheckResult[]
+  summary: HealthCheckSummary
+}
+
+export interface HealthCheckProgress {
+  current: number
+  total: number
+}
+
+export async function checkBookmarksHealth(
+  bookmarkIds?: string[],
+  onProgress?: (progress: HealthCheckProgress) => void
+): Promise<HealthCheckResponse> {
+  const token = localStorage.getItem('admin_token')
+  const res = await fetch(`${API_BASE}/api/health-check`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ bookmarkIds }),
+  })
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      localStorage.removeItem('admin_authenticated')
+      localStorage.removeItem('admin_login_time')
+      localStorage.removeItem('admin_token')
+      localStorage.removeItem('admin_username')
+      localStorage.removeItem('admin_require_password_change')
+    }
+    throw new ApiError(res.status, getHttpErrorMessage(res.status))
+  }
+
+  const reader = res.body?.getReader()
+  if (!reader) throw new Error('ReadableStream not supported')
+
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalResult: HealthCheckResponse | null = null
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() || ''
+
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue
+      try {
+        const data = JSON.parse(line.slice(6))
+        if (data.type === 'start') {
+          onProgress?.({ current: 0, total: data.total })
+        } else if (data.type === 'progress') {
+          onProgress?.({ current: data.current, total: data.total })
+        } else if (data.type === 'done') {
+          finalResult = { results: data.results, summary: data.summary }
+        } else if (data.type === 'error') {
+          throw new Error(data.error)
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'Unexpected end of JSON input') throw e
+      }
+    }
+  }
+
+  if (!finalResult) throw new Error('Health check returned no results')
+  return finalResult
+}
+
+// ========== 云备份 API ==========
+
+export interface BackupConfig {
+  url: string
+  username: string
+  password: string
+  path: string
+  autoBackup: boolean
+  cronExpression: string
+  maxBackups: number
+}
+
+export interface BackupFile {
+  filename: string
+  size: number
+  lastmod: string
+}
+
+export interface BackupStatus {
+  enabled: boolean
+  cronExpression: string
+  running: boolean
+  lastBackupTime: string | null
+  lastError: string | null
+}
+
+export async function getBackupConfig(): Promise<BackupConfig> {
+  return request<BackupConfig>('/api/backup/config', { requireAuth: true })
+}
+
+export async function saveBackupConfig(config: Partial<BackupConfig>): Promise<{ success: boolean; message: string }> {
+  return request('/api/backup/config', {
+    method: 'POST',
+    body: JSON.stringify(config),
+    requireAuth: true,
+  })
+}
+
+export async function testBackupConnection(config?: Partial<BackupConfig>): Promise<{ success: boolean; message: string }> {
+  return request('/api/backup/test', {
+    method: 'POST',
+    body: JSON.stringify(config || {}),
+    requireAuth: true,
+  })
+}
+
+export async function backupNow(): Promise<{ success: boolean; filename: string; size: number }> {
+  return request('/api/backup/now', {
+    method: 'POST',
+    requireAuth: true,
+    timeout: 60000,
+  })
+}
+
+export async function listBackups(): Promise<{ backups: BackupFile[] }> {
+  return request('/api/backup/list', { requireAuth: true })
+}
+
+export async function restoreBackup(filename: string): Promise<{ success: boolean; message: string }> {
+  return request('/api/backup/restore', {
+    method: 'POST',
+    body: JSON.stringify({ filename }),
+    requireAuth: true,
+    timeout: 60000,
+  })
+}
+
+export async function deleteRemoteBackup(filename: string): Promise<{ success: boolean; message: string }> {
+  return request(`/api/backup/file/${encodeURIComponent(filename)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  })
+}
+
+export async function getBackupStatus(): Promise<BackupStatus> {
+  return request<BackupStatus>('/api/backup/status', { requireAuth: true })
+}
+
+export function downloadLocalBackup(): void {
+  const token = localStorage.getItem('admin_token')
+  const url = `${API_BASE}/api/backup/local/download`
+  const a = document.createElement('a')
+  fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+    .then(res => res.blob())
+    .then(blob => {
+      const blobUrl = URL.createObjectURL(blob)
+      a.href = blobUrl
+      a.download = `nowen-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+      a.click()
+      URL.revokeObjectURL(blobUrl)
+    })
+}
+
+export function downloadDatabaseFile(): void {
+  const token = localStorage.getItem('admin_token')
+  const url = `${API_BASE}/api/backup/local/download-db`
+  fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+    .then(res => {
+      if (!res.ok) throw new Error('下载失败')
+      return res.blob()
+    })
+    .then(blob => {
+      const blobUrl = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = blobUrl
+      a.download = `zen-garden-${new Date().toISOString().replace(/[:.]/g, '-')}.db`
+      a.click()
+      URL.revokeObjectURL(blobUrl)
+    })
+}
+
+export async function uploadDatabaseFile(file: File): Promise<{ success: boolean; message: string; size: number }> {
+  const token = localStorage.getItem('admin_token')
+  const res = await fetch(`${API_BASE}/api/backup/local/upload-db`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: file,
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || '上传失败')
+  return data
+}
+
+export const backupApi = {
+  getConfig: getBackupConfig,
+  saveConfig: saveBackupConfig,
+  testConnection: testBackupConnection,
+  backupNow,
+  list: listBackups,
+  restore: restoreBackup,
+  deleteFile: deleteRemoteBackup,
+  status: getBackupStatus,
+  downloadLocal: downloadLocalBackup,
+  downloadDb: downloadDatabaseFile,
+  uploadDb: uploadDatabaseFile,
+} as const
+
+export const healthCheckApi = {
+  check: checkBookmarksHealth,
+}
+
+// ========== 日志 API ==========
+
+export interface LogEntry {
+  id: string
+  level: 'info' | 'warn' | 'error'
+  type: 'operation' | 'api_error' | 'system'
+  message: string
+  detail?: string
+  method?: string
+  path?: string
+  statusCode?: number
+  ip?: string
+  userAgent?: string
+  username?: string
+  createdAt: string
+}
+
+export interface LogsResponse {
+  logs: LogEntry[]
+  pagination: {
+    page: number
+    pageSize: number
+    total: number
+    totalPages: number
+  }
+  stats: {
+    info: number
+    warn: number
+    error: number
+  }
+}
+
+export async function fetchLogs(params: {
+  page?: number
+  pageSize?: number
+  level?: string
+  type?: string
+  search?: string
+} = {}): Promise<LogsResponse> {
+  const searchParams = new URLSearchParams()
+  if (params.page) searchParams.set('page', String(params.page))
+  if (params.pageSize) searchParams.set('pageSize', String(params.pageSize))
+  if (params.level) searchParams.set('level', params.level)
+  if (params.type) searchParams.set('type', params.type)
+  if (params.search) searchParams.set('search', params.search)
+  const qs = searchParams.toString()
+  return request<LogsResponse>(`/api/logs${qs ? `?${qs}` : ''}`, { requireAuth: true })
+}
+
+export async function clearLogs(before?: string): Promise<{ success: boolean; message: string }> {
+  const qs = before ? `?before=${encodeURIComponent(before)}` : ''
+  return request<{ success: boolean; message: string }>(`/api/logs${qs}`, {
+    method: 'DELETE',
+    requireAuth: true,
+  })
+}
+
+export const logsApi = {
+  list: fetchLogs,
+  clear: clearLogs,
+}
+
+// 重新导出类型供外部使用
+export type { Bookmark, Category } from '../types/bookmark'

@@ -1,0 +1,19 @@
+{
+  "$id": "3",
+  "AutoRefresh": true,
+  "AutoRefreshRemotes": true,
+  "CommitTextLinks": null,
+  "DraftCommitMsg": "",
+  "IncomingSavedCount": 0,
+  "LastCheckedRemotes": "2026-03-26T21:41:09.7154818+08:00",
+  "LastUsedView": 0,
+  "LogBranchFilterIndex": -1,
+  "OutgoingSavedCount": 0,
+  "SidebarExpandedItems": [
+    "分支"
+  ],
+  "SidebarWidth": 210.0,
+  "SubtreeLinks": [],
+  "NeedsLargeFilesPull": false,
+  "RemoteProjectLinks": []
+}

@@ -1,0 +1,10 @@
+[core]
+	bare = true
+	repositoryformatversion = 0
+	filemode = false
+	symlinks = false
+	ignorecase = true
+[remote "gitea"]
+	url = https://gitea.okokok.dpdns.org/Q-e-Q/nowen-se.git
+	fetch = +refs/heads/*:refs/remotes/gitea/*
+	pushurl = https://gitea.okokok.dpdns.org/Q-e-Q/nowen-se.git
