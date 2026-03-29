@@ -2,7 +2,7 @@
 
 > 一个集书签管理、系统监控于一体的极简主义个人导航站，采用深空美学与玻璃态设计风格，支持日间/夜间双模式
 
-![Version](https://img.shields.io/badge/version-0.1.7-blue)
+![Version](https://img.shields.io/badge/version-0.1.0-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
 
@@ -44,12 +44,10 @@
 - **快速新增分类**：添加书签时可直接创建新分类
 - **快速导航侧边栏**：自动显示分类导航，快速定位，智能高亮
 - **置顶功能**：常用书签置顶展示（Bento Grid 非对称布局）
-- **稍后阅读**：Hero 卡片展示待读内容，支持已读标记、3D 卡片效果
 - **拖拽排序**：基于 @dnd-kit 的流畅拖拽体验
 - **右键菜单**：登录后支持快捷操作
 - **自定义图标**：支持预设图标、自定义上传、URL 远程图片
 - **虚拟滚动**：超过 50 个书签时自动启用
-- **链接健康检查**：一键批量检测书签链接可访问性，死链识别与清理
 - **内外网链接切换**：书签支持配置内网/外网双链接，自动检测网络环境智能切换
 
 ### ⚙️ 后台管理

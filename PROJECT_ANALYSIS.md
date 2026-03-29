@@ -46,7 +46,6 @@ NOWEN/
 #### 1. App.tsx 文件过于庞大 (1065 行)
 
 **问题**: 主文件包含超过 1000 行代码，包含了:
-- 大量硬编码的名言数据 (约 80 条，占 ~100 行)
 - 内联组件 `BookmarkCardContent`
 - 复杂的状态管理逻辑
 - 全部页面路由逻辑
@@ -54,7 +53,6 @@ NOWEN/
 **建议**:
 ```typescript
 // 拆分为：
-// - src/data/quotes.ts          // 名言数据
 // - src/components/BookmarkCardContent.tsx  // 独立组件
 // - src/router/index.tsx        // 路由管理
 ```
@@ -171,7 +169,7 @@ export async function fetchBookmarks(): Promise<Bookmark[]> {
 
 | 依赖 | 大小 | 建议 |
 |------|------|------|
-| framer-motion | ~400KB | 考虑 react-spring |
+| framer-motion | ~400KB | 考虑精简动画库 |
 | sql.js | ~1.5MB | 前端不需要 |
 
 ---
