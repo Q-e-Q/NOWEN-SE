@@ -31,15 +31,11 @@ import {
   Check,
   FolderPlus,
   FolderInput,
-  ImageDown,
-  Palette,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   GripVertical,
   Sparkles,
-  Wand2,
-  BrainCircuit,
   X,
   ScanSearch,
   Globe,
@@ -47,8 +43,7 @@ import {
 } from 'lucide-react'
 import { Bookmark, Category, CustomIcon } from '../types/bookmark'
 import { cn, presetIcons } from '../lib/utils'
-import { adminChangePassword, adminChangeUsername, fetchSettings, updateSettings, SiteSettings, WidgetVisibility, importData, getEnrichStatus, enrichBatch } from '../lib/api'
-import type { EnrichMode } from '../lib/api'
+import { adminChangePassword, adminChangeUsername, fetchSettings, updateSettings, SiteSettings, WidgetVisibility, importData } from '../lib/api'
 import { AdminSidebar } from '../components/admin/AdminSidebar'
 import { SettingsPanel } from '../components/admin/SettingsPanel'
 import { BackupCard } from '../components/admin/BackupCard'
@@ -67,7 +62,6 @@ const DEFAULT_PAGE_SIZE = 20
 // 虚拟滚动配置
 const VIRTUAL_SCROLL_THRESHOLD = 50 // 超过此行数启用虚拟滚动
 const ROW_HEIGHT_DESKTOP = 60 // 桌面端每行高度
-const ROW_HEIGHT_MOBILE = 160 // 移动端每行高度
 const TABLE_MAX_HEIGHT = 'calc(100vh - 320px)' // 固定高度
 
 // Props 简化为仅外部必需的回调
@@ -94,94 +88,6 @@ export interface AdminProps {
   onDeleteCustomIcon: (id: string) => void
   onRefreshData?: () => void
   onSettingsChange?: (settings: SiteSettings) => void
-}
-
-// 可拖拽的分类项组件
-interface SortableCategoryItemProps {
-  category: Category
-  bookmarkCount: number
-  onEdit: () => void
-  onDelete: () => void
-  t: (key: string, options?: Record<string, unknown>) => string
-}
-
-function SortableCategoryItem({ category, bookmarkCount, onEdit, onDelete, t }: SortableCategoryItemProps) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: category.id })
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    zIndex: isDragging ? 10 : undefined,
-  }
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{
-        ...style,
-        background: 'var(--color-glass)',
-        border: '1px solid var(--color-glass-border)',
-      }}
-      className={cn(
-        "flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-xl transition-all group",
-        isDragging ? "opacity-50 shadow-lg" : "hover:bg-[var(--color-glass-hover)]"
-      )}
-      {...attributes}
-    >
-      {/* Drag Handle */}
-      <div 
-        {...listeners}
-        style={{ color: 'var(--color-text-muted)' }} 
-        className="cursor-grab active:cursor-grabbing touch-none"
-      >
-        <GripVertical className="w-4 h-4" />
-      </div>
-
-      {/* Icon with Color */}
-      <div 
-        className="w-8 h-8 md:w-9 md:h-9 rounded-lg flex items-center justify-center flex-shrink-0"
-        style={{ 
-          backgroundColor: (category.color || '#3b82f6') + '20',
-          color: category.color || '#3b82f6',
-        }}
-      >
-        <IconRenderer icon={category.icon} className="w-4 h-4" />
-      </div>
-
-      {/* Name */}
-      <div className="flex-1 min-w-0">
-        <span className="font-medium text-sm md:text-base truncate block" style={{ color: 'var(--color-text-primary)' }}>{category.name}</span>
-        <span className="text-xs md:text-sm" style={{ color: 'var(--color-text-muted)' }}>{t('admin.bookmark.bookmark_count', { count: bookmarkCount })}</span>
-      </div>
-
-      {/* Actions */}
-      <div className="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
-        <button
-          onClick={onEdit}
-          className="p-2 rounded-lg hover:bg-[var(--color-glass-hover)] transition-all"
-          style={{ color: 'var(--color-text-muted)' }}
-          title={t('admin.bookmark.edit')}
-        >
-          <Edit2 className="w-4 h-4" />
-        </button>
-        <button
-          onClick={onDelete}
-          className="p-2 rounded-lg hover:text-red-400 hover:bg-red-500/10 transition-all"
-          style={{ color: 'var(--color-text-muted)' }}
-          title={t('admin.bookmark.delete')}
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
-      </div>
-    </div>
-  )
 }
 
 // 分类表格行组件（支持拖拽 + 选择）
@@ -314,18 +220,16 @@ const presetColors = [
 ]
 
 function AdminContent() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { isInternal } = useNetworkEnv()
   // 从 Context 获取数据和操作
   const { 
     bookmarks, 
     categories,
     customIcons,
-    username, 
     onBack, 
     onLogout,
     refreshData,
-    updateQuotes: onQuotesUpdate,
     updateSettings: onSettingsChange,
   } = useAdmin()
   
@@ -593,48 +497,6 @@ function AdminContent() {
       ? t('admin.bookmark.uncategorized')
       : categories.find(c => c.id === categoryId)?.name || ''
     showToast('success', t('admin.bookmark.batch_moved', { count, category: categoryName }))
-  }
-
-  // 批量抓取
-  const [isEnriching, setIsEnriching] = useState(false)
-  const enrichSelected = async (mode: EnrichMode) => {
-    const ids = Array.from(selectedIds)
-
-    setIsEnriching(true)
-    try {
-      const result = await enrichBatch(ids, mode)
-      if (result.enriching && result.enriching > 0) {
-        showToast('info', t('admin.bookmark.batch_enrich_start', { count: result.enriching }))
-        setSelectedIds(new Set())
-
-        // 轮询进度
-        const pollInterval = setInterval(async () => {
-          try {
-            const status = await getEnrichStatus()
-            if (!status.running) {
-              clearInterval(pollInterval)
-              setIsEnriching(false)
-              await refreshData()
-              showToast('success', t('admin.bookmark.batch_enrich_done', {
-                success: status.completed - status.failed,
-                total: status.total,
-              }))
-            }
-          } catch {
-            clearInterval(pollInterval)
-            setIsEnriching(false)
-          }
-        }, 2000)
-        // 安全超时 5 分钟
-        setTimeout(() => { clearInterval(pollInterval); setIsEnriching(false) }, 300000)
-      } else {
-        showToast('info', t('admin.bookmark.batch_enrich_none'))
-        setIsEnriching(false)
-      }
-    } catch (err: any) {
-      showToast('error', err.message || t('admin.bookmark.batch_enrich_error'))
-      setIsEnriching(false)
-    }
   }
 
   // ========== 重复/域名检测 ==========
@@ -1119,36 +981,6 @@ function AdminContent() {
                           {categories.map(cat => (
                             <option key={cat.id} value={cat.id} style={{ background: 'var(--color-bg-secondary)' }}>{cat.name}</option>
                           ))}
-                        </select>
-                      </div>
-                      {/* 批量抓取 - 下拉选项 */}
-                      <div className="flex items-center gap-2">
-                        <ImageDown className={cn('w-4 h-4', isEnriching && 'animate-pulse')} style={{ color: 'var(--color-primary)' }} />
-                        <select
-                          defaultValue=""
-                          disabled={isEnriching}
-                          onChange={e => {
-                            if (e.target.value) {
-                              enrichSelected(e.target.value as EnrichMode)
-                              e.target.value = ''
-                            }
-                          }}
-                          className={cn(
-                            'appearance-none px-3 py-2 rounded-lg text-sm focus:outline-none cursor-pointer transition-colors',
-                            isEnriching && 'opacity-60 cursor-not-allowed'
-                          )}
-                          style={{
-                            background: 'color-mix(in srgb, var(--color-primary) 15%, transparent)',
-                            border: '1px solid color-mix(in srgb, var(--color-primary) 30%, transparent)',
-                            color: 'var(--color-text-secondary)',
-                          }}
-                        >
-                          <option value="" disabled style={{ background: 'var(--color-bg-secondary)' }}>
-                            {isEnriching ? t('admin.bookmark.batch_enrich_loading') : t('admin.bookmark.batch_enrich')}
-                          </option>
-                          <option value="metadata" style={{ background: 'var(--color-bg-secondary)' }}>{t('admin.bookmark.batch_enrich_metadata')}</option>
-                          <option value="icon" style={{ background: 'var(--color-bg-secondary)' }}>{t('admin.bookmark.batch_enrich_icon')}</option>
-                          <option value="all" style={{ background: 'var(--color-bg-secondary)' }}>{t('admin.bookmark.batch_enrich_all')}</option>
                         </select>
                       </div>
                       {/* 批量删除 */}
@@ -2468,36 +2300,10 @@ function AdminContent() {
                   bookmarks={bookmarks}
                   categories={categories}
                   settings={siteSettings}
-                  onImport={async (data, enableAiEnrich) => {
-                    const result = await importData(data, enableAiEnrich)
+                  onImport={async (data) => {
+                    await importData(data)
                     await refreshData()
                     showToast('success', t('admin.settings.data.import_success', { bookmarks: data.bookmarks?.length || 0, categories: data.categories?.length || 0 }))
-
-                    // 如果有需要抓取 metadata 的书签，启动轮询
-                    if (result.enriching && result.enriching > 0) {
-                      showToast('info', t('admin.settings.data.enriching_start', { count: result.enriching }))
-                      
-                      const pollInterval = setInterval(async () => {
-                        try {
-                          const status = await getEnrichStatus()
-                          if (!status.running) {
-                            clearInterval(pollInterval)
-                            await refreshData()
-                            showToast('success', t('admin.settings.data.enriching_done', { 
-                              success: status.completed - status.failed,
-                              total: status.total 
-                            }))
-                          }
-                        } catch {
-                          clearInterval(pollInterval)
-                        }
-                      }, 3000)
-
-                      // 安全超时：最多轮询 5 分钟
-                      setTimeout(() => clearInterval(pollInterval), 300000)
-                    }
-
-                    // 导入成功后跳转到首页
                     setTimeout(() => {
                       onBack()
                     }, 1000)
@@ -2593,7 +2399,6 @@ export function Admin(props: AdminProps) {
       onAddCustomIcon={props.onAddCustomIcon}
       onDeleteCustomIcon={props.onDeleteCustomIcon}
       onRefreshData={props.onRefreshData}
-      onQuotesUpdate={props.onQuotesUpdate}
       onSettingsChange={props.onSettingsChange}
     >
       <ToastProvider>

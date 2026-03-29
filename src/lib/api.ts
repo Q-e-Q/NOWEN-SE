@@ -736,37 +736,13 @@ export async function exportData(): Promise<ExportData> {
 }
 
 export interface ImportResponse extends SuccessResponse {
-  enriching?: number
+  imported?: number
 }
 
-export interface EnrichStatus {
-  running: boolean
-  total: number
-  completed: number
-  failed: number
-  current: string
-}
-
-export async function importData(data: ExportData['data'], enableAiEnrich?: boolean): Promise<ImportResponse> {
+export async function importData(data: ExportData['data']): Promise<ImportResponse> {
   return request<ImportResponse>('/api/import', {
     method: 'POST',
-    body: JSON.stringify({ ...data, enableAiEnrich: enableAiEnrich || false }),
-    requireAuth: true,
-  })
-}
-
-export async function getEnrichStatus(): Promise<EnrichStatus> {
-  return request<EnrichStatus>('/api/import/enrich-status', {
-    requireAuth: true,
-  })
-}
-
-export type EnrichMode = 'icon' | 'metadata' | 'all'
-
-export async function enrichBatch(ids: string[], mode: EnrichMode = 'icon'): Promise<ImportResponse> {
-  return request<ImportResponse>('/api/import/enrich-batch', {
-    method: 'POST',
-    body: JSON.stringify({ ids, mode }),
+    body: JSON.stringify(data),
     requireAuth: true,
   })
 }
@@ -781,8 +757,6 @@ export async function factoryReset(): Promise<SuccessResponse> {
 export const dataApi = {
   export: exportData,
   import: importData,
-  getEnrichStatus,
-  enrichBatch,
   factoryReset,
 }
 
