@@ -925,7 +925,7 @@ export async function checkBookmarksHealth(
       localStorage.removeItem('admin_username')
       localStorage.removeItem('admin_require_password_change')
     }
-    throw new ApiError(res.status, getHttpErrorMessage(res.status))
+    throw new ApiError(getHttpErrorMessage(res.status), res.status)
   }
 
   const reader = res.body?.getReader()

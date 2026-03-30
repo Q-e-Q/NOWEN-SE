@@ -1,0 +1,64 @@
+# Dependencies
+node_modules
+npm-debug.log
+
+# Build outputs
+build
+
+# Server
+server/node_modules
+server/data
+server/*.log
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Git
+.git
+.gitignore
+
+# Logs
+logs
+*.log
+
+# Docker
+Dockerfile
+docker-compose*.yml
+.dockerignore
+
+# Documentation
+*.md
+!README.md
+
+# Test
+__tests__
+coverage
+*.test.ts
+*.spec.ts
+
+# Temporary
+tmp
+temp
+*.tmp
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Backup files
+*.bak
+*.backup
+*.safe

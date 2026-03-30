@@ -8,7 +8,7 @@
 ![React](https://img.shields.io/badge/React-18.3-61dafb)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178c6)
 ![Docker](https://img.shields.io/badge/Docker-Ready-2496ED)
-![Docker Hub](https://img.shields.io/badge/Docker%20Hub-cropflre%2Fnowen-blue)
+![Docker Hub](https://img.shields.io/badge/Docker%20Hub-qeq%2Fnowen--se-blue)
 ![ARM64](https://img.shields.io/badge/ARM64-Supported-orange)
 
 ## 文档 | Documentation
